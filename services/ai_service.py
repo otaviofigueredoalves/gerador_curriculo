@@ -7,44 +7,39 @@ from google.genai import types
 
 GEMINI_MODEL = "gemini-3.5-flash"
 GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+MAX_OUTPUT_TOKENS = int(os.environ.get("AI_MAX_OUTPUT_TOKENS", "16384"))
+MAX_EXPERIENCES = 5
 _KEYWORD_STOPWORDS = {
     "para", "com", "sem", "sobre", "entre", "ate", "desde", "como", "quando",
     "onde", "porque", "porem", "tambem", "nao", "sim", "mais", "menos", "muito",
     "muita", "muitos", "muitas", "este", "esta", "esse", "essa", "isso", "aquele",
     "aquela", "ele", "ela", "eles", "elas", "voce", "voces", "seu", "sua", "seus",
-    "suas", "ser", "sao", "foi", "foram", "era", "eram", "estar", "esta", "estao",
-    "ter", "tem", "tinha", "haver", "fazer", "faz", "pode", "podem", "deve", "devem",
-    "the", "and", "for", "with", "you", "your", "our", "will", "are", "not", "have",
-    "has", "from", "that", "this", "these", "those", "able", "work", "working", "years",
+    "suas", "the", "and", "for", "with", "you", "your", "our", "not",
+    "from", "that", "this", "these", "those", "able", "years",
     "year", "plus", "nice", "team", "teams", "role", "job", "company", "companies",
     "responsabilidades", "atribuicoes", "requisitos", "diferenciais", "beneficios",
-    "atividades", "conhecimento", "conhecimentos", "necessario", "desejavel", "vaga",
-    "cargo", "area", "atuar", "trabalhar", "nivel", "superior",
-    "completo", "ainda", "incluindo", "problemas", "familiaridade", "composition",
+    "atividades", "necessario", "desejavel", "vaga",
+    "cargo", "area", "nivel", "superior",
+    "completo", "ainda", "problemas", "familiaridade", "composition",
     "distribuido", "documentado", "componentizacao", "bibliotecas", "e/ou",
     "merge", "rebase", "side", "multi", "por", "das", "dos", "uma", "nas", "nos",
-    "aos", "mas", "que", "buscamos", "boas", "capacidade", "complexos", "empresa",
+    "aos", "mas", "que", "boas", "complexos", "empresa",
     "codigo", "limpo", "testavel", "moderno", "ativo", "etc",
     # Termos genéricos que NUNCA devem ser palavras-chave técnicas
     "apaixonado", "apaixonada", "apaixonados", "apaixonadas",
     "sólida", "solida", "sólidos", "sólidas", "solidos", "solidas",
     "estratégico", "estratégica", "estratégicos", "estratégicas",
-    "legados", "legado", "levantamento", "levantamentos",
+    "levantamento", "levantamentos",
     "desenvolvedor", "desenvolvedora", "desenvolvedores", "desenvolvedoras",
     "pleno", "junior", "sênior", "senior", "estagiario", "estagiária",
-    "experiência", "experiencias", "experiencia",
     "principais", "principal", "ciclo", "funcionalidades", "funcionalidade",
-    "apoio", "apoiar", "soluções", "solucao", "solucoes",
-    "processos", "processo", "ágeis", "agil", "ágil", "agis", "geis",
+    "apoio",
+    "ágeis", "agil", "ágil", "agis", "geis",
     "time", "times", "equipe", "equipes",
     # Termos genéricos adicionais comuns em descrições de vaga
-    "oferecemos", "oferece", "oferecer", "oferecida", "oferecidos",
-    "ambiente", "ambientes", "dinâmico", "dinâmica", "dinâmicos", "dinâmicas",
-    "trabalho", "trabalhos", "trabalhando", "trabalhar",
+    "trabalho", "trabalhos",
     "técnicos", "técnica", "técnicas", "tecnico",
     "diários", "diária", "diárias",
-    "requer", "requerido", "requeridos", "requisitos",
-    "conhecimento", "conhecimentos", "domínio", "dominio",
 }
 
 # Termos técnicos curtos que valem a pena capturar mesmo com poucos caracteres.
@@ -133,6 +128,8 @@ def _adjust_keyword_frequency(data: dict, frequent_keywords: list, other_keyword
     fields_to_check = ["resumo_adaptado", "objetivo_adaptado", "carta_apresentacao", "titulo_adaptado"]
     for i in range(1, 10):
         fields_to_check.append(f"experiencia_adaptada_{i}")
+        
+    missing_frequent = []
 
     for w, target in all_keywords.items():
         norm_w = _strip_accents(w.lower())
@@ -148,7 +145,7 @@ def _adjust_keyword_frequency(data: dict, frequent_keywords: list, other_keyword
         skills_contribution = min(skills_count, 1)
         total += skills_contribution
 
-        if total > target * 2:
+        if total > target:
             if skills_count > 1:
                 found = False
                 new_skills = []
@@ -161,21 +158,52 @@ def _adjust_keyword_frequency(data: dict, frequent_keywords: list, other_keyword
                         new_skills.append(s)
                 data["skills_adaptadas"] = ", ".join(new_skills)
                 print(f"  Correção: reduzidas duplicatas de '{w}' nas skills")
+        elif total == 0 and any(w == fw[0] for fw in frequent_keywords):
+            missing_frequent.append(w)
+    if missing_frequent:
+        current_skills = data.get("skills_adaptadas", "")
+        if current_skills:
+            data["skills_adaptadas"] = current_skills + ", " + ", ".join(missing_frequent)
+        else:
+            data["skills_adaptadas"] = ", ".join(missing_frequent)
+        print(f"  Correção: injetados {len(missing_frequent)} termos frequentes ausentes nas Habilidades")
 
     return data
 
 
-def _call_gemini(client, prompt: str) -> str:
-    """Chama o Gemini. Levanta exceção em qualquer falha (o chamador faz o fallback)."""
-    response = client.models.generate_content(
+def _gemini_generate(client, prompt: str, *, disable_thinking: bool):
+    config_kwargs = {
+        "temperature": 0.5,
+        "response_mime_type": "application/json",
+        "max_output_tokens": MAX_OUTPUT_TOKENS,
+    }
+    if disable_thinking:
+        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+    return client.models.generate_content(
         model=GEMINI_MODEL,
         contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.5,
-            response_mime_type="application/json",
-            max_output_tokens=8192,
-        ),
+        config=types.GenerateContentConfig(**config_kwargs),
     )
+
+
+def _is_gemini_config_error(error: Exception) -> bool:
+    message = str(error).lower()
+    return "thinking" in message or "thinking_budget" in message
+
+
+def _call_gemini(client, prompt: str) -> str:
+    try:
+        response = _gemini_generate(client, prompt, disable_thinking=True)
+    except Exception as e:
+        if not _is_gemini_config_error(e):
+            raise
+        print(f"Gemini recusou o thinking_budget=0 ({e}); repetindo sem thinking_config...")
+        response = _gemini_generate(client, prompt, disable_thinking=False)
+
+    candidates = response.candidates or []
+    if candidates and candidates[0].finish_reason == types.FinishReason.MAX_TOKENS:
+        raise RuntimeError("A resposta da IA foi truncada pelo limite de tokens.")
+
     return (response.text or "").strip()
 
 
@@ -198,7 +226,7 @@ def _call_groq(prompt: str) -> str:
             "GROQ_API_KEY não configurada. Adicione a chave no arquivo .env para habilitar o fallback automático."
         )
 
-    groq_client = Groq(api_key=groq_api_key, timeout=60)
+    groq_client = Groq(api_key=groq_api_key, timeout=120)
 
     # Permite fixar um modelo via env (GROQ_MODEL); os demais viram reserva.
     configured = (os.environ.get("GROQ_MODEL") or "").strip()
@@ -206,36 +234,234 @@ def _call_groq(prompt: str) -> str:
 
     last_err = None
     for model in models:
-        try:
-            completion = groq_client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": "You must output valid JSON only, without markdown formatting."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.5,
-                max_tokens=8192,
-                response_format={"type": "json_object"},
-            )
-            text = (completion.choices[0].message.content or "").strip()
+        for use_json_mode in (True, False):
+            try:
+                completion = groq_client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": "You must output valid JSON only, without markdown formatting."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.5,
+                    max_completion_tokens=MAX_OUTPUT_TOKENS,
+                    reasoning_effort="low",
+                    **({"response_format": {"type": "json_object"}} if use_json_mode else {}),
+                )
+            except Exception as e:
+                last_err = e
+                if getattr(e, "status_code", None) in (401, 403):
+                    raise RuntimeError(
+                        "GROQ_API_KEY inválida ou sem permissão. Verifique a chave no arquivo .env."
+                    ) from e
+                print(f"Erro no Groq (modelo {model}, json_mode={use_json_mode}): {e}")
+                continue
+
+            choice = completion.choices[0]
+            text = (choice.message.content or "").strip()
+            if getattr(choice, "finish_reason", None) == "length":
+                last_err = RuntimeError(f"Resposta do Groq truncada por limite de tokens (modelo {model}).")
+                print(last_err)
+                break  
             if text:
                 print(f"Fallback via Groq concluído com sucesso (modelo: {model}).")
                 return text
+
             last_err = RuntimeError(f"O modelo {model} retornou resposta vazia.")
-        except Exception as e:
-            last_err = e
-            # Chave inválida costuma aparecer disfarçada de "servidor cheio".
-            # Damos uma mensagem específica para o usuário corrigir o .env.
-            if getattr(e, "status_code", None) in (401, 403):
-                raise RuntimeError(
-                    "GROQ_API_KEY inválida ou sem permissão. Verifique a chave no arquivo .env."
-                ) from e
-            print(f"Erro no Groq (modelo {model}): {e}")
+            print(f"O modelo {model} retornou resposta vazia (json_mode={use_json_mode}).")
 
     raise RuntimeError(
         "Nossos servidores de IA estão muito cheios no momento. Por favor, aguarde alguns instantes e tente novamente! "
         "(Gemini e Groq temporariamente indisponíveis)."
 ) from last_err
+
+
+def _parse_json_safe(raw_text: str):
+    """
+    Converte o texto cru da IA em dict usando json_repair, tolerando pequenos
+    desvios de formatação. Devolve None quando não for um objeto JSON válido.
+    """
+    if not raw_text:
+        return None
+    try:
+        from json_repair import repair_json
+        parsed = json.loads(repair_json(raw_text))
+    except Exception as e:
+        print(f"Erro ao parsear JSON da IA: {e}")
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _normalize_resume(data: dict) -> dict:
+    """
+    Normaliza o JSON da IA para o formato plano esperado pelo template DOCX.
+
+    Corrige dois casos reais:
+    - `skills_adaptadas` vindo como lista (renderizava "['A', 'B']" no Word);
+    - experiências em nomes/formatos alternativos de chave.
+    Também preenche TODOS os slots do template (mesmo os vazios) para que o
+    docxtpl nunca receba uma variável indefinida.
+    """
+    if not isinstance(data, dict):
+        return {}
+
+    for key in ("titulo_adaptado", "objetivo_adaptado", "resumo_adaptado",
+                "skills_adaptadas", "carta_apresentacao"):
+        value = data.get(key)
+        if isinstance(value, (list, tuple)):
+            data[key] = ", ".join(str(item).strip() for item in value if str(item).strip())
+        elif value is None:
+            data[key] = ""
+        else:
+            data[key] = str(value)
+
+    experiences = data.get("experiencias")
+
+    # Alguns modelos devolvem as experiências já "achatadas", sem a lista.
+    if not isinstance(experiences, list):
+        experiences = []
+        for i in range(1, MAX_EXPERIENCES + 1):
+            title = data.get(f"titulo_experiencia_{i}")
+            desc = data.get(f"experiencia_adaptada_{i}")
+            if title or desc:
+                experiences.append({"titulo_experiencia": title or "", "experiencia_adaptada": desc or ""})
+
+    normalized = []
+    for exp in experiences:
+        if isinstance(exp, dict):
+            title = exp.get("titulo_experiencia") or exp.get("titulo") or ""
+            desc = (exp.get("experiencia_adaptada") or exp.get("descricao")
+                    or exp.get("descricao_experiencia") or "")
+        else:
+            # Caso o modelo devolva uma string pura no lugar do objeto.
+            title, desc = "", str(exp or "")
+        if isinstance(title, (list, tuple)):
+            title = ", ".join(map(str, title))
+        if isinstance(desc, (list, tuple)):
+            desc = " ".join(map(str, desc))
+        normalized.append({
+            "titulo_experiencia": str(title).strip(),
+            "experiencia_adaptada": str(desc).strip(),
+        })
+
+    # Descarta blocos totalmente vazios e limita ao número de slots suportado.
+    normalized = [e for e in normalized if e["titulo_experiencia"] or e["experiencia_adaptada"]]
+    normalized = normalized[:MAX_EXPERIENCES]
+
+    for i in range(MAX_EXPERIENCES):
+        exp = normalized[i] if i < len(normalized) else {"titulo_experiencia": "", "experiencia_adaptada": ""}
+        data[f"titulo_experiencia_{i + 1}"] = exp["titulo_experiencia"]
+        data[f"experiencia_adaptada_{i + 1}"] = exp["experiencia_adaptada"]
+
+    data["experiencias"] = normalized
+    return data
+
+
+def _completeness_score(data: dict) -> int:
+    """Pontua quão completa está a resposta (usado para escolher a melhor entre provedores)."""
+    score = 0
+    for key in ("titulo_adaptado", "objetivo_adaptado", "resumo_adaptado",
+                "skills_adaptadas", "carta_apresentacao"):
+        if str(data.get(key, "")).strip():
+            score += 1
+    for exp in data.get("experiencias", []):
+        if str(exp.get("titulo_experiencia", "")).strip():
+            score += 1
+        if str(exp.get("experiencia_adaptada", "")).strip():
+            score += 1
+    return score
+
+
+def _is_resume_complete(data: dict, require_letter: bool = True) -> bool:
+    """
+    Verifica se a resposta não foi truncada. 'skills_adaptadas', 'carta' e as
+    últimas experiências ficam no FIM do JSON — quando o modelo é cortado por
+    limite de tokens eles vêm vazios, que era exatamente o bug relatado.
+
+    `require_letter`: a carta é o ÚLTIMO campo do JSON. Para escolher entre
+    provedores exigimos a carta (buscamos a resposta mais completa), mas na
+    validação final ela não derruba o currículo inteiro — se o modelo foi
+    cortado só na carta, o currículo (experiências/skills) continua completo.
+    """
+    required = ["titulo_adaptado", "resumo_adaptado", "skills_adaptadas"]
+    if require_letter:
+        required.append("carta_apresentacao")
+
+    for key in required:
+        if not str(data.get(key, "")).strip():
+            return False
+
+    experiences = [e for e in data.get("experiencias", []) if isinstance(e, dict)]
+    if not experiences:
+        return False
+
+    # Uma experiência pela metade (sem título ou sem descrição) indica truncamento.
+    for exp in experiences:
+        if not str(exp.get("titulo_experiencia", "")).strip():
+            return False
+        if not str(exp.get("experiencia_adaptada", "")).strip():
+            return False
+
+    return True
+
+
+def _generate_resume(prompt: str, api_key: str):
+    """
+    Tenta o Gemini e, se a resposta vier vazia/truncada/incompleta, tenta o Groq.
+    Entre as respostas obtidas, devolve a MAIS COMPLETA — antes a primeira
+    resposta (possivelmente truncada) era usada às cegas, gerando currículos
+    sem a 2ª experiência e sem as habilidades.
+
+    Retorna uma tupla (data_normalizada, provedor).
+    """
+    attempts = []  # (score, provedor, data)
+    gemini_complete = False
+    last_error = None
+
+    try:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
+        gemini_raw = _call_gemini(client, prompt)
+        if not gemini_raw:
+            raise RuntimeError("O Gemini retornou uma resposta vazia.")
+        gemini_data = _normalize_resume(_parse_json_safe(gemini_raw))
+        if gemini_data:
+            attempts.append((_completeness_score(gemini_data), "Gemini", gemini_data))
+            gemini_complete = _is_resume_complete(gemini_data)
+    except Exception as gemini_err:
+        last_error = gemini_err
+        print(f"Erro no Gemini: {gemini_err}")
+        print("Alternando para o fallback via Groq...")
+
+    # Só evita o Groq quando o Gemini já entregou um currículo completo.
+    if not gemini_complete:
+        try:
+            groq_raw = _call_groq(prompt)
+            groq_data = _normalize_resume(_parse_json_safe(groq_raw))
+            if groq_data:
+                attempts.append((_completeness_score(groq_data), "Groq", groq_data))
+        except Exception as groq_err:
+            last_error = groq_err
+            print(f"Erro no Groq: {groq_err}")
+
+    if not attempts:
+        # Mensagens de negócio (RuntimeError) são repassadas; erros técnicos
+        # (rede/SDK) viram a mensagem amigável padrão.
+        if isinstance(last_error, RuntimeError):
+            raise last_error
+        if last_error is not None:
+            print(f"Falha nos provedores de IA: {last_error}")
+        raise RuntimeError(
+            "Nossos servidores de IA estão muito cheios no momento. Por favor, aguarde alguns instantes e tente novamente!"
+        )
+
+    attempts.sort(key=lambda item: item[0], reverse=True)
+    score, provider, data = attempts[0]
+    print(f"Resposta escolhida: {provider} (completude {score}).")
+    return data, provider
 
 
 def adapt_resume(base_skills: str, job_description: str) -> dict:
@@ -247,24 +473,26 @@ def adapt_resume(base_skills: str, job_description: str) -> dict:
     # Extrai os termos da vaga para o modelo cobrir tudo sem stuffing.
     frequent_keywords, other_keywords = _extract_job_keywords(job_description)
     frequent_hint = _format_job_keywords(frequent_keywords) if frequent_keywords else \
-        "(sem termos recorrentes detectados — cubra os principais termos técnicos da vaga)"
+        "(sem termos recorrentes detectados — cubra as principais palavras-chave da vaga)"
     others_hint = ", ".join(other_keywords) if other_keywords else "(sem termos adicionais relevantes)"
 
     prompt = f"""
 Você é um especialista em recrutamento e redator de currículos otimizados para ATS (Applicant Tracking Systems).
-Sua tarefa é analisar as habilidades/experiências passadas de um candidato e a descrição de uma vaga alvo, adaptando os textos rigorosamente sob as seguintes regras:
+Sua tarefa é analisar as habilidades/experiências passadas de um candidato e a descrição de uma vaga alvo, adaptando os textos sob as seguintes regras, buscando o equilíbrio perfeito entre pontuação no ATS e extrema naturalidade para leitura humana:
 
-1. COBERTURA E FREQUÊNCIA EXATA DE PALAVRAS-CHAVE (CRÍTICO): Use as listas [TERMOS-CHAVE FREQUENTES NA VAGA] e [OUTROS TERMOS CITADOS NA VAGA] abaixo. Cada termo na lista [FREQUENTES] tem uma frequência EXATA indicada entre parênteses (ex.: "desenvolvimento (5x)" = o currículo deve conter EXATAMENTE 5 ocorrências). Sua obrigação é FAZER COM QUE O CURRÍCULO CONTE EXATAMENTE essa quantidade de ocorrências para cada termo. Se um termo aparece 5x na vaga, o currículo deve conter exatamente 5 ocorrências (não mais, não menos). Se aparece 2x, o currículo deve conter exatamente 2 ocorrências. Se aparece 1x, exatamente 1 ocorrência. Para os termos da lista [OUTROS], inclua apenas os que tiverem respaldo real no histórico, com no máximo 1 ocorrência cada. Nunca troque um termo da vaga por sinônimo. Use a forma EXATA (singular/plural, gerúndio/infinitivo, siglas e compostos como "PHP/Laravel", "Vue.js"). IMPORTANTE: a regra de VERACIDADE prevalece sobre a cobertura — se um termo da vaga (mesmo frequente) não tiver respaldo no histórico, NÃO invente; use o termo correlato mais próximo que o candidato realmente domina. Inclua também os verbos/gerúndios das responsabilidades na forma original (ex.: desenvolvendo, mantendo, evoluir, consumindo, otimizando, corrigindo).
+0. IDIOMA DO CURRÍCULO (CRÍTICO): Se a descrição da vaga alvo estiver em INGLÊS, você DEVE OBRIGATORIAMENTE traduzir e gerar TODO o conteúdo do currículo (resumo, experiências, títulos, carta de apresentação, etc.) em INGLÊS. Se a vaga estiver em português, gere em português. 
 
-1a. ANTI-STUFFING CRÍTICO: Se a vaga cita "php" apenas 2x, o currículo DEVE conter exatamente 2 ocorrências de "php" (não mais). Se o histórico do candidato já possui muitas menções a "php", REDUZA as ocorrências para exatamente o número da vaga. Substitua excessos por termos genéricos como "tecnologia", "ferramenta", "linguagem" ou remova a palavra de frases inteiras quando necessário. Esta é uma regra de PRIORIDADE MÁXIMA — o ATS penaliza keyword stuffing severamente.
+1. INTEGRAÇÃO NATURAL DE PALAVRAS-CHAVE: Use as listas [TERMOS-CHAVE FREQUENTES NA VAGA] e [OUTROS TERMOS CITADOS NA VAGA] abaixo. Tente cobrir o MÁXIMO POSSÍVEL dos termos (técnicos, comportamentais e de negócio) integrando-os de forma perfeitamente orgânica nas frases. Se a vaga pedir "banco de dados" e a lista de palavras-chave tiver "relacionais" ou "queries", use "bancos relacionais" e "queries" naturalmente no texto. IMPORTANTE: Se o currículo for em português mas a vaga exigir termos pontuais em INGLÊS (ex: design, develop, test, features, application), MANTENHA-OS em inglês (não traduza "design" para "desenho"). Priorize a HUMANIZAÇÃO absoluta: o texto deve fluir de forma profissional e autêntica. Se um termo não fizer o menor sentido no seu histórico, você pode omiti-lo, mas esforce-se para adaptar o vocabulário das suas experiências reais aos sinônimos exatos exigidos pela vaga. O resumo deve ser conciso e ter no máximo 2 páginas.
 
-2. CONTAGEM DE OCORRÊNCIAS (ANTI-STUFFING): Some as ocorrências do texto corrido (título + resumo + descrições de experiência) com as da lista de Habilidades. Cada termo deve aparecer EXATAMENTE o número de vezes indicado na vaga (não ultrapasse, nem fique abaixo). Trate singular e plural como o MESMO termo (ex.: "API" e "APIs" contam juntos). A lista de Habilidades é o lugar canônico das tecnologias: cada tecnologia aparece ali exatamente UMA vez. Mantenha as menções no texto corrido apenas nos espaços restantes após a contagem das Habilidades. Verbos e termos das responsabilidades continuam aparecendo no texto normalmente. Distribua as stacks entre as experiências — não repita a mesma stack em todas. Evite repetir o cargo (ex.: "Desenvolvedor") e o nível (ex.: "Pleno") no texto corrido. Os cabeçalhos 'titulo_experiencia' (Empresa - Cargo - datas) não entram nessa contagem.
+1a. ANTI-STUFFING CRÍTICO (EVITE EXCESSO): É essencial evitar keyword stuffing. Se a vaga cita uma tecnologia (como "php" ou "java") apenas 2 ou 3 vezes, LIMITAR estritamente o número de repetições no currículo para se igualar à vaga. NUNCA repita um termo 8x se ele não for o foco absoluto. Reduza as ocorrências e substitua excessos por termos genéricos (ex: "linguagem", "ferramenta").
 
-3. VERBOS DE AÇÃO (TODA FRASE): A PRIMEIRA palavra de CADA frase do resumo e das descrições de experiência deve ser um verbo de ação forte (ex.: Desenvolvi, Implementei, Liderei, Otimizei, Estruturei, Automatizei, Integrei, Corrigi, Modelei, Analisei, Desenvolvo, Otimizo). NUNCA comece uma frase com substantivo, gerúndio, "Atuação", "Responsável por", "Experiência em" ou termos nominais. Não comece duas frases seguidas com o mesmo verbo.
+2. CORRESPONDÊNCIA EXATA DE FREQUÊNCIA (CRÍTICO): Você DEVE OBRIGATORIAMENTE fazer com que cada palavra da lista de [TERMOS-CHAVE FREQUENTES] apareça no currículo EXATAMENTE o mesmo número de vezes indicado. Exemplo: se a lista pedir "cache (3x)", a palavra "cache" deve aparecer exatamente 3 vezes somando todo o currículo (Resumo + Experiências + Habilidades). Se pedir "bancos (2x)", deve aparecer exatamente 2 vezes. Distribua essas repetições de forma inteligente e orgânica pelas frases para manter a humanização, mas não falhe na contagem! A lista de Habilidades deve conter a tecnologia apenas 1 vez; coloque as repetições restantes no texto corrido.
 
-4. QUANTIFICAÇÃO VERDADEIRA (OBRIGATÓRIA QUANDO POSSÍVEL): Sempre que o histórico permitir CONTAR algo real, inclua o número correspondente: quantidade de projetos, empresas, anos de atuação, sistemas, integrações, entregas, tecnologias ou certificações que estejam EXPLICITAMENTE listados no histórico. Cada descrição de experiência deve conter ao menos uma quantidade verdadeira quando houver algo contável. NUNCA invente percentuais, valores em R$, tamanhos de equipe ou reduções de tempo/custo que não constem no histórico. Se não houver nada contável, mantenha o texto qualitativo.
+3. VERBOS DE AÇÃO (TODA FRASE): A PRIMEIRA palavra de CADA frase do resumo e das descrições de experiência deve ser um verbo de ação forte. NUNCA comece uma frase com substantivo, gerúndio, ou "Atuação".
 
-5. DATAS (SÓ O ANO): Use SEMPRE o formato apenas com o ano — "YYYY". Nunca use mês (nada de "MM/YYYY", "Jan 2026", "Mês YYYY" ou "Month YYYY"), mesmo que o mês apareça no histórico: descarte-o. NUNCA invente o mês. Em período em andamento use "YYYY – Atual" (ex.: "2026 – Atual"); em período encerrado use "YYYY – YYYY" (ex.: "2024 – 2025"); se início e fim forem o mesmo ano, use só "YYYY" (ex.: "2024"). Mantenha sempre o separador "–".
+4. NÚMEROS E MÉTRICAS (OBRIGATÓRIO): Adicione números e métricas explicitamente sempre que possível (%, R$, quantidade de pessoas/projetos, redução de tempo). Se o histórico mencionar "equipe", tente extrair ou inferir logicamente a grandeza (ex: se era um squad, "equipe de 5 pessoas"). Se liderou "vários projetos", cite "múltiplos projetos". Quantifique para aumentar sua pontuação ATS sem inventar falsidades absolutas.
+
+5. FORMATO DE DATA ÚNICO (PADRONIZAÇÃO EXTREMA): Use um formato único e absoluto em TODO o currículo: APENAS O ANO ("YYYY"). É estritamente PROIBIDO usar meses (nada de "Month YYYY", "Mês YYYY", "01/2026", "Jan", "Janeiro"). Remova todos os meses. Em período em andamento use "YYYY – Atual"; em encerrado "YYYY – YYYY"; no mesmo ano, só "YYYY". Utilize exatamente esse padrão.
 
 6. SEM SÍMBOLOS OU GRÁFICOS: Nunca use emojis, gráficos ou símbolos. Ao citar proficiência, use palavras (ex: "inglês fluente", "conhecimento avançado").
 
@@ -291,17 +519,15 @@ Sua tarefa é analisar as habilidades/experiências passadas de um candidato e a
 17. TAMANHO DAS DESCRIÇÕES DE EXPERIÊNCIA (LINHAS): Cada 'experiencia_adaptada' deve ocupar de 4 a 5 linhas quando renderizada — o layout do currículo comporta aproximadamente 70 a 80 caracteres por linha. Use como alvo: 4 linhas ≈ 230 a 300 caracteres (~35 a 48 palavras); 5 linhas ≈ 320 a 360 caracteres (~50 a 57 palavras). Escreva a descrição como um único parágrafo corrido, SEM quebras de linha manuais: o número de linhas resulta apenas da quebra automática. Use de 2 a 3 frases (todas iniciando por verbo de ação) para atingir esse tamanho. Quando houver 3 experiências, a SOMA das linhas deve ser EXATAMENTE 13 — isto é, uma experiência com 5 linhas e as outras duas com 4 linhas (ex.: 4/5/4; a ordem não importa). Nunca produza descrição com menos de 4 nem com mais de 5 linhas. A veracidade (regras 4 e 13) prevalece: nunca invente fatos nem encha linguiça para alcançar o tamanho; se o histórico do período for curto, aproxime o tamanho o máximo possível sem inventar.
 
 CHECKLIST FINAL (revise silenciosamente antes de responder):
-- CADA termo de [TERMOS-CHAVE FREQUENTES NA VAGA] aparece EXATAMENTE o número de vezes indicado entre parênteses (não mais, não menos)?
-- NENHUM termo está em excesso (keyword stuffing)? Se sim, reduza para o número exato da vaga.
-- Cada experiência tem pelo menos um número/quantidade verdadeira do histórico (número de projetos, pessoas, sistemas, etc.)?
-- Cada termo de [OUTROS TERMOS CITADOS NA VAGA] aparece no máximo 1 vez?
+- Incluiu as soft skills, verbos e termos de negócio descritos na vaga (ex: senso de dono, ecossistema)?
+- NENHUM termo está em excesso (keyword stuffing)? Especialmente tecnologias como "php", reduziu para igualar à vaga?
+- As datas estão ESTRITAMENTE em formato "YYYY" ou "YYYY - Atual" sem nenhum nome de mês?
+- Adicionou números/métricas explícitos (%, R$, quantidade) de forma humanizada nas experiências?
 - A primeira palavra de CADA frase (resumo e experiências) é um verbo de ação?
-- Cada experiência tem pelo menos um número/quantidade verdadeira do histórico?
-- Nenhum percentual, valor em R$ ou tamanho de equipe foi inventado?
 - O título inclui o nível/senioridade exato da vaga (ex.: "Pleno")?
+- Cada 'experiencia_adaptada' fica entre 4 e 5 linhas? Havendo 3 experiências, a soma é exatamente 13 linhas (uma com 5 e duas com 4)?
 - As tecnologias centrais da vaga aparecem na lista de Habilidades (cada uma 1x)?
 - Todas as datas estão no formato só-ano ("YYYY", "YYYY – YYYY" ou "YYYY – Atual"), sem mês inventado?
-- Cada 'experiencia_adaptada' fica entre 4 e 5 linhas (~230–300 caracteres para 4 linhas; ~320–360 para 5)? Havendo 3 experiências, a soma é exatamente 13 linhas (uma com 5 e duas com 4)?
 
 [TERMOS-CHAVE FREQUENTES NA VAGA — cada termo deve aparecer NO CURRÍCULO exatamente o número de vezes indicado entre parênteses]:
 {frequent_hint}
@@ -339,54 +565,14 @@ Forneça o resultado EXATAMENTE no formato JSON abaixo, garantindo chaves e form
 }}
 """
 
-    raw_text = ""
-    try:
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(
-                retry_options=types.HttpRetryOptions(attempts=1),
-            ),
+    data, provider = _generate_resume(prompt, api_key)
+    data = _adjust_keyword_frequency(data, frequent_keywords, other_keywords)
+
+    if not _is_resume_complete(data, require_letter=False):
+        print(f"Resposta incompleta após o ajuste de palavras-chave (provedor {provider}).")
+        raise RuntimeError(
+            "A IA retornou um currículo incompleto (resposta truncada). "
+            "Por favor, tente novamente em alguns instantes."
         )
-        raw_text = _call_gemini(client, prompt)
-        if not raw_text:
-            raise RuntimeError("O Gemini retornou uma resposta vazia.")
-    except Exception as gemini_err:
-        print(f"Erro no Gemini: {gemini_err}")
-        print("Alternando imediatamente para o fallback via Groq...")
-        raw_text = _call_groq(prompt)
 
-    try:
-        from json_repair import repair_json
-        
-        repaired_string = repair_json(raw_text)
-        data = json.loads(repaired_string)
-        
-        expected_keys = ["titulo_adaptado", "objetivo_adaptado", "resumo_adaptado", "skills_adaptadas", "carta_apresentacao"]
-        for key in expected_keys:
-            if key not in data:
-                data[key] = ""
-                
-        if "experiencias" in data and isinstance(data["experiencias"], list):
-            for i, exp in enumerate(data["experiencias"]):
-                idx = i + 1
-                data[f"titulo_experiencia_{idx}"] = exp.get("titulo_experiencia", "")
-                data[f"experiencia_adaptada_{idx}"] = exp.get("experiencia_adaptada", "")
-        else:
-            data["titulo_experiencia_1"] = "Falha ao ler experiências."
-            data["experiencia_adaptada_1"] = "Falha ao ler experiências."
-
-        data = _adjust_keyword_frequency(data, frequent_keywords, other_keywords)
-
-        return data
-    except json.JSONDecodeError as e:
-        print(f"Erro ao parsear JSON da IA: {e}")
-        print(f"Texto cru retornado: {raw_text}")
-        return {
-            "titulo_adaptado": "Falha no Título",
-            "objetivo_adaptado": "Falha no Objetivo",
-            "resumo_adaptado": "Falha ao gerar resumo.",
-            "titulo_experiencia_1": "Motivo da Falha:",
-            "experiencia_adaptada_1": raw_text,
-            "skills_adaptadas": "Falha nas skills",
-            "carta_apresentacao": ""
-        }
+    return data
