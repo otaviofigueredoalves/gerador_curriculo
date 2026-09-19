@@ -1,0 +1,63 @@
+\documentclass[11pt, a4paper]{article}
+
+\usepackage{iftex}
+
+\ifPDFTeX
+    \usepackage[utf8]{inputenc}
+    \usepackage[T1]{fontenc}
+    \usepackage[brazilian]{babel}
+    \usepackage[left=2.5cm, right=2.5cm, top=3cm, bottom=3cm]{geometry}
+    \usepackage{amsmath}
+    \usepackage{amssymb}
+    \usepackage{textcomp}
+\else
+    \usepackage[a4paper, top=3cm, bottom=3cm, left=2.5cm, right=2.5cm]{geometry}
+    \usepackage{fontspec}
+    \usepackage[brazilian, bidi=basic, provide=*]{babel}
+    \babelprovide[import, onchar=ids fonts]{brazilian}
+    \babelfont{rm}{Noto Sans}
+    \usepackage{amsmath}
+    \usepackage{amssymb}
+    \usepackage{textcomp}
+\fi
+
+\usepackage[hidelinks]{hyperref}
+\usepackage{setspace}
+
+\pagestyle{empty}
+\raggedright
+
+\begin{document}
+
+    \begin{center}
+        {\Huge \scshape Otávio Figueredo Alves}\\
+        \vspace*{4pt}
+        São Benedito, Ceará | +55 88 98172-6835 | otaviofigueredo.dev@gmail.com\\
+        \textbf{\href{https://linkedin.com}{LinkedIn}} | \textbf{\href{https://github.com}{GitHub}} | \textbf{\href{https://gt.tc}{Portfólio}}
+        \vspace*{20pt}
+        \hrule
+        \vspace*{20pt}
+    \end{center}
+
+    \onehalfspacing
+
+    Prezado(a) recrutador(a),\\
+    \vspace{4mm}
+
+    Estou entusiasmado com a oportunidade de integrar o time do PicPay como Desenvolvedor Pleno. Minha experiência em projetos de serviços financeiros, incluindo a criação de APIs robustas e a garantia de disponibilidade e segurança para milhões de transações, alinha-se perfeitamente à missão de simplificar a vida dos usuários.
+    \vspace{4mm}
+
+    Na Fiotec, projetei e implementei soluções que automatizaram a coleta de dados em larga escala, enquanto na Hold Programação entreguei melhorias críticas em sistemas de pagamento que aumentaram a confiabilidade e a performance. Essas vivências me proporcionaram habilidades sólidas em análise de requisitos, desenvolvimento, teste e implantação de aplicações de alta complexidade.
+    \vspace{4mm}
+
+    Acredito que minha atitude de dono, disciplina e determinação, combinadas ao domínio das tecnologias exigidas, contribuirão significativamente para o crescimento sustentável dos negócios do PicPay.
+    \vspace{4mm}
+
+    Agradeço pela consideração e fico à disposição para discutir como posso agregar valor ao time.
+    \vspace{8mm}
+
+    Atenciosamente,\\
+    \vspace{2mm}
+    \textbf{Otávio Figueredo Alves}
+
+\end{document}
